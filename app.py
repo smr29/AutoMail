@@ -4,13 +4,13 @@ import re
 import logging
 import os
 from dotenv import load_dotenv
+import pyperclip
 
-# --- Configuration ---
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 
 st.set_page_config(
     page_title="AutoMail",
-    page_icon="📧",
+    # page_icon="",
     layout="wide",
     initial_sidebar_state="expanded"
 )
@@ -42,23 +42,12 @@ def clean_email_text(text):
     """
     Cleans email text by removing common signatures, disclaimers, greetings,
     and excessive whitespace.
-
-    Args:
-        text (str): The raw email body text.
-
-    Returns:
-        str: The cleaned email body text.
     """
-    # Remove signatures and common closing phrases
     text = re.sub(r'(?i)(best regards|sincerely|cheers|thanks|regards|yours truly|cordially)[\s\S]*', '', text)
-    # Remove "Sent from my..." lines
     text = re.sub(r'Sent from my .*', '', text, flags=re.IGNORECASE)
-    # Remove unsubscribe links and confidentiality notices
     text = re.sub(r'unsubscribe from this list.*', '', text, flags=re.IGNORECASE | re.DOTALL)
     text = re.sub(r'confidentiality notice.*', '', text, flags=re.IGNORECASE | re.DOTALL)
-    # Remove common greetings
     text = re.sub(r'^(Hi|Hello|Dear)[\s\S]*?,', '', text, flags=re.IGNORECASE)
-    # Remove excessive newlines
     text = re.sub(r'\n{3,}', '\n\n', text)
     return text.strip()
 
@@ -66,13 +55,6 @@ def clean_email_text(text):
 def get_gemini_response(prompt, model_name="gemini-2.5-flash"):
     """
     Calls the Gemini API to get a response for a given prompt.
-
-    Args:
-        prompt (str): The prompt to send to the model.
-        model_name (str): The name of the Gemini model to use.
-
-    Returns:
-        str: The generated text response, or an error message.
     """
     try:
         model = genai.GenerativeModel(model_name)
@@ -85,16 +67,7 @@ def get_gemini_response(prompt, model_name="gemini-2.5-flash"):
 
 def summarize_email(subject, body, level):
     """
-
     Generates a summary for an email using the Gemini API.
-
-    Args:
-        subject (str): The email subject.
-        body (str): The cleaned email body.
-        level (str): The desired summary level ('Short', 'Medium', 'Long').
-
-    Returns:
-        str: The generated summary.
     """
     level_instruction = {
         'Short (1-2 sentences)': "in one to two concise sentences",
@@ -116,15 +89,6 @@ def summarize_email(subject, body, level):
 def generate_response(subject, body, summary, tone):
     """
     Generates a draft response to an email based on its content and summary.
-
-    Args:
-        subject (str): The original email subject.
-        body (str): The original email body.
-        summary (str): The summary of the email.
-        tone (str): The desired tone for the response.
-
-    Returns:
-        str: The generated draft response.
     """
     prompt = f"""
     Based on the following email and its summary, generate a context-aware draft response with a **{tone}** tone.
@@ -141,15 +105,29 @@ def generate_response(subject, body, summary, tone):
     """
     return get_gemini_response(prompt)
 
-# --- User Interaction Interface ---
-st.title("AutoMail 📧")
-st.markdown("Paste an email below to get a quick summary and a suggested reply. This tool helps you manage your inbox faster!")
+def suggest_subject_line(summary, tone):
+    """
+    Suggests a single, concise subject line based on the email summary and response tone.
+    """
+    prompt = f"""
+    Based on the following email summary, provide **one single, concise email subject line** 
+    that matches a {tone} tone. Do not suggest multiple options.
 
-# Initialize session state for storing results
-if 'summary' not in st.session_state:
-    st.session_state.summary = ""
-if 'response' not in st.session_state:
-    st.session_state.response = ""
+    Email Summary:
+    {summary}
+
+    Subject Line:
+    """
+    return get_gemini_response(prompt)
+
+# --- Streamlit Interface ---
+st.title("AutoMail")
+st.markdown("Paste an email below to get a quick summary, a suggested reply, and a suggested subject line. Manage your inbox faster!")
+
+# Initialize session state
+for key in ['summary', 'response', 'suggested_subject']:
+    if key not in st.session_state:
+        st.session_state[key] = ""
 
 with st.sidebar:
     st.header("⚙️ Settings")
@@ -164,55 +142,73 @@ with st.sidebar:
         help="Select the tone for the generated email response."
     )
 
-st.header("✉️ 1. Input Email")
+# --- Input Section ---
+st.header("Input Email")
 email_subject = st.text_input("Subject", placeholder="Enter the email subject here")
 email_body = st.text_area("Body", placeholder="Paste the full email body here", height=250)
 
-if st.button("✨ Generate Summary & Response", type="primary"):
+if st.button("Generate Summary & Response", type="primary"):
     if not email_subject or not email_body:
         st.warning("Please provide both an email subject and body.")
     else:
         with st.spinner("Analyzing email and crafting response..."):
-            # Step 1: Preprocessing
             cleaned_body = clean_email_text(email_body)
 
-            # Step 2: Summarization
             summary = summarize_email(email_subject, cleaned_body, summary_level)
             st.session_state.summary = summary if summary else "Could not generate summary."
 
-            # Step 3: Response Generation
             if summary:
                 response = generate_response(email_subject, cleaned_body, summary, response_tone)
                 st.session_state.response = response if response else "Could not generate response."
+
+                suggested_subject = suggest_subject_line(summary, response_tone)
+                st.session_state.suggested_subject = suggested_subject if suggested_subject else email_subject
             else:
                 st.session_state.response = "Could not generate a response without a summary."
+                st.session_state.suggested_subject = email_subject
         st.success("Analysis complete!")
 
-
-# --- Output and Feedback ---
+# --- Output Section ---
 if st.session_state.summary or st.session_state.response:
-    st.header("📊 2. Results")
+    st.header("Results")
+
     col1, col2 = st.columns(2)
 
     with col1:
-        st.subheader("📋 Summary")
+        st.subheader("Summary")
         st.markdown(st.session_state.summary)
 
     with col2:
-        st.subheader("✍️ Suggested Response")
-        edited_response = st.text_area(
-            "You can edit the response here before using it:",
-            value=st.session_state.response,
-            height=200
+        st.subheader("Suggested Response")
+
+        edited_subject = st.text_input(
+            "Edit the subject line if needed:",
+            value=st.session_state.suggested_subject
         )
 
-        # Simple feedback mechanism
+        # Editable response text area
+        st.text_area(
+            "You can edit the response here before using it:",
+            value=st.session_state.response,
+            height=200,
+            key="edited_response_area"
+        )
+
+        # Copy button for response (small icon)
+        copy_body_col1, copy_body_col2 = st.columns([9, 1])
+        with copy_body_col2:
+            if st.button("📋", key="copy_response"):
+                pyperclip.copy(st.session_state.response)
+                st.toast("Response copied!", icon="✅")
+
+        # Feedback section
         st.write("Was this response helpful?")
         feedback_col1, feedback_col2, _ = st.columns([1, 1, 5])
-        if feedback_col1.button("👍 Yes"):
-            st.toast("Thanks for your feedback!", icon="😊")
-            logging.info(f"Positive feedback received for response: {edited_response}")
-
-        if feedback_col2.button("👎 No"):
-            st.toast("Sorry to hear that. Your feedback helps us improve!", icon="😕")
-            logging.info(f"Negative feedback received for response: {edited_response}")
+        with feedback_col1:
+            if st.button("👍 Yes"):
+                st.toast("Thanks for your feedback!", icon="😊")
+                logging.info(f"Positive feedback received for response: {st.session_state.response}")
+        with feedback_col2:
+            if st.button("👎 No"):
+                st.toast("Sorry to hear that. Your feedback helps us improve!", icon="😕")
+                logging.info(f"Negative feedback received for response: {st.session_state.response}")
